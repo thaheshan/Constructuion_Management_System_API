@@ -2,7 +2,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AuthService, HTTP_STATUS_LOCKED } from './auth.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
-import { UnauthorizedException, HttpException, BadRequestException } from '@nestjs/common';
+import { UnauthorizedException, HttpException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Role } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 
 describe('AuthService', () => {
@@ -29,9 +30,11 @@ describe('AuthService', () => {
 
   beforeEach(async () => {
     prisma = {
+      $transaction: jest.fn((callback) => callback(prisma)),
       user: {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
+        create: jest.fn(),
         update: jest.fn(),
       },
       refreshToken: {
@@ -422,6 +425,342 @@ describe('AuthService', () => {
         data: { isRevoked: true },
       });
       expect(result.message).toBe('Logged out successfully');
+    });
+  });
+
+  describe('register - Safe User Registration', () => {
+    const validRegisterDto = {
+      fullName: 'Kamal Silva',
+      email: 'kamal.silva@construction.lk',
+      phone: '0771234567',
+      password: 'StrongPassword123',
+      nic: '199212345678',
+    };
+
+    it('should successfully register a new user, hash password, create refresh token, and log audit event', async () => {
+      prisma.user.findFirst.mockResolvedValue(null);
+      prisma.user.create.mockResolvedValue({
+        id: 'user-reg-123',
+        fullName: 'Kamal Silva',
+        email: 'kamal.silva@construction.lk',
+        phone: '+94771234567',
+        nic: '199212345678',
+        role: 'STAFF',
+        roleApprovalStatus: 'PENDING',
+        isMasterOwner: false,
+        createdAt: new Date(),
+      });
+      prisma.refreshToken.create.mockResolvedValue({});
+
+      const result = await service.register(
+        validRegisterDto as any,
+        '192.168.1.10',
+        'Mozilla/5.0',
+      );
+
+      expect(prisma.user.findFirst).toHaveBeenCalled();
+      expect(prisma.user.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          fullName: 'Kamal Silva',
+          email: 'kamal.silva@construction.lk',
+          phone: '+94771234567',
+          nic: '199212345678',
+          role: 'STAFF',
+          roleApprovalStatus: 'PENDING',
+          isMasterOwner: false,
+        }),
+      });
+
+      // Verify password was hashed and not plaintext
+      const createCall = prisma.user.create.mock.calls[0][0];
+      expect(createCall.data.passwordHash).toBeDefined();
+      expect(createCall.data.passwordHash).not.toBe('StrongPassword123');
+      const isMatch = await bcrypt.compare('StrongPassword123', createCall.data.passwordHash);
+      expect(isMatch).toBe(true);
+
+      // Verify tokens
+      expect(result.statusCode).toBe(201);
+      expect(result.accessToken).toBe('mock-signed-jwt-token');
+      expect(result.refreshToken).toBeDefined();
+      expect(result.user.email).toBe('kamal.silva@construction.lk');
+      expect((result.user as any).passwordHash).toBeUndefined();
+
+      // Verify audit log
+      expect(prisma.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: 'user-reg-123',
+          action: 'USER_REGISTERED',
+          resource: 'auth',
+          ipAddress: '192.168.1.10',
+          userAgent: 'Mozilla/5.0',
+        }),
+      });
+    });
+
+    it('should accept mobile property in place of phone', async () => {
+      prisma.user.findFirst.mockResolvedValue(null);
+      prisma.user.create.mockResolvedValue({
+        id: 'user-reg-124',
+        fullName: 'Kamal Silva',
+        email: 'kamal.mobile@construction.lk',
+        phone: '+94771234567',
+        nic: '199212345679',
+        role: 'STAFF',
+        roleApprovalStatus: 'PENDING',
+        isMasterOwner: false,
+      });
+
+      const result = await service.register({
+        fullName: 'Kamal Silva',
+        email: 'kamal.mobile@construction.lk',
+        mobile: '0771234567',
+        password: 'StrongPassword123',
+      } as any);
+
+      expect(result.statusCode).toBe(201);
+      expect(prisma.user.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          phone: '+94771234567',
+        }),
+      });
+    });
+
+    it('should store nic as null when NIC is not provided', async () => {
+      prisma.user.findFirst.mockResolvedValue(null);
+      prisma.user.create.mockImplementation(({ data }: any) => ({
+        id: 'user-reg-125',
+        ...data,
+      }));
+
+      const result = await service.register({
+        fullName: 'Kamal Silva',
+        email: 'kamal.nonic@construction.lk',
+        phone: '0771234567',
+        password: 'StrongPassword123',
+      } as any);
+
+      expect(result.statusCode).toBe(201);
+      const createCall = prisma.user.create.mock.calls[0][0];
+      expect(createCall.data.nic).toBeNull();
+      expect(result.user.nic).toBeNull();
+    });
+
+    it('should reject registration when any role field is supplied (privilege escalation prevention)', async () => {
+      await expect(
+        service.register({
+          ...validRegisterDto,
+          role: Role.OWNER,
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.register({
+          ...validRegisterDto,
+          role: Role.PROJECT_MANAGER,
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reject registration when both phone and mobile are supplied with different values', async () => {
+      await expect(
+        service.register({
+          ...validRegisterDto,
+          phone: '0771234567',
+          mobile: '0719876543',
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should accept registration when matching phone and mobile are both provided in different Sri Lankan formats', async () => {
+      prisma.user.findFirst.mockResolvedValue(null);
+      prisma.user.create.mockImplementation(({ data }: any) => ({
+        id: 'user-reg-both',
+        ...data,
+      }));
+
+      const result = await service.register({
+        ...validRegisterDto,
+        phone: '0771234567',
+        mobile: '+94771234567',
+      } as any);
+
+      expect(result.statusCode).toBe(201);
+      expect(result.user.phone).toBe('+94771234567');
+    });
+
+    it('should throw 400 BadRequestException when neither phone nor mobile is provided', async () => {
+      await expect(
+        service.register({
+          fullName: 'Kamal Silva',
+          email: 'test@construction.lk',
+          password: 'StrongPassword123',
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw 409 ConflictException when email is already registered', async () => {
+      prisma.user.findFirst.mockResolvedValue({
+        id: 'existing-1',
+        email: 'kamal.silva@construction.lk',
+        phone: '+94711111111',
+        nic: '198011111111',
+      });
+
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(ConflictException);
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(
+        /Email is already registered/,
+      );
+    });
+
+    it('should throw 409 ConflictException when mobile number is duplicate (normalized format)', async () => {
+      prisma.user.findFirst.mockResolvedValue({
+        id: 'existing-2',
+        email: 'different@construction.lk',
+        phone: '+94771234567', // Stored in canonical format
+        nic: '198011111112',
+      });
+
+      // User submits as 0771234567
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(ConflictException);
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(
+        /Mobile number is already registered/,
+      );
+    });
+
+    it('should throw 409 ConflictException when NIC is already registered', async () => {
+      prisma.user.findFirst.mockResolvedValue({
+        id: 'existing-3',
+        email: 'different2@construction.lk',
+        phone: '+94719999999',
+        nic: '199212345678',
+      });
+
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(ConflictException);
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(
+        /NIC is already registered/,
+      );
+    });
+
+    it('should catch Prisma P2002 unique constraint error and map to 409 ConflictException for email', async () => {
+      prisma.user.findFirst.mockResolvedValue(null);
+      const p2002Error: any = new Error('Unique constraint failed on the fields: (`email`)');
+      p2002Error.code = 'P2002';
+      p2002Error.meta = { target: ['email'] };
+      prisma.user.create.mockRejectedValue(p2002Error);
+
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(ConflictException);
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(
+        /Email is already registered/,
+      );
+    });
+
+    it('should catch Prisma P2002 unique constraint error and map to 409 ConflictException for phone', async () => {
+      prisma.user.findFirst.mockResolvedValue(null);
+      const p2002Error: any = new Error('Unique constraint failed on the fields: (`phone`)');
+      p2002Error.code = 'P2002';
+      p2002Error.meta = { target: ['phone'] };
+      prisma.user.create.mockRejectedValue(p2002Error);
+
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(ConflictException);
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(
+        /Mobile number is already registered/,
+      );
+    });
+
+    it('should catch Prisma P2002 unique constraint error and map to 409 ConflictException for NIC', async () => {
+      prisma.user.findFirst.mockResolvedValue(null);
+      const p2002Error: any = new Error('Unique constraint failed on the fields: (`nic`)');
+      p2002Error.code = 'P2002';
+      p2002Error.meta = { target: ['nic'] };
+      prisma.user.create.mockRejectedValue(p2002Error);
+
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(ConflictException);
+      await expect(service.register(validRegisterDto as any)).rejects.toThrow(
+        /NIC is already registered/,
+      );
+    });
+  });
+
+  describe('checkAvailability - Pre-registration Availability Check', () => {
+    it('should throw 400 BadRequestException when no query parameters are provided', async () => {
+      await expect(service.checkAvailability({} as any)).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw 400 BadRequestException when phone and mobile query parameters conflict', async () => {
+      await expect(
+        service.checkAvailability({ phone: '0771234567', mobile: '0719876543' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should return available: true when email is not registered', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+
+      const result = await service.checkAvailability({ email: 'new.user@construction.lk' });
+
+      expect(result.available).toBe(true);
+      expect(result.email?.checked).toBe(true);
+      expect(result.email?.available).toBe(true);
+      expect(result.email?.message).toBe('Email address is available');
+    });
+
+    it('should return available: false when email is already in use', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 'user-1' });
+
+      const result = await service.checkAvailability({ email: 'existing@construction.lk' });
+
+      expect(result.available).toBe(false);
+      expect(result.email?.checked).toBe(true);
+      expect(result.email?.available).toBe(false);
+      expect(result.email?.message).toBe('Email address is already registered');
+    });
+
+    it('should return available: true when mobile number is not registered', async () => {
+      prisma.user.findFirst.mockResolvedValue(null);
+
+      const result = await service.checkAvailability({ phone: '0771234567' });
+
+      expect(result.available).toBe(true);
+      expect(result.phone?.checked).toBe(true);
+      expect(result.phone?.available).toBe(true);
+      expect(result.phone?.message).toBe('Mobile number is available');
+    });
+
+    it('should return available: false when mobile number is already in use across formats', async () => {
+      prisma.user.findFirst.mockResolvedValue({ id: 'user-phone' });
+
+      const result = await service.checkAvailability({ mobile: '0771234567' });
+
+      expect(result.available).toBe(false);
+      expect(result.phone?.checked).toBe(true);
+      expect(result.phone?.available).toBe(false);
+      expect(result.phone?.message).toBe('Mobile number is already registered');
+    });
+
+    it('should return available: true when NIC is not registered', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+
+      const result = await service.checkAvailability({ nic: '199512345678' });
+
+      expect(result.available).toBe(true);
+      expect(result.nic?.checked).toBe(true);
+      expect(result.nic?.available).toBe(true);
+      expect(result.nic?.message).toBe('NIC is available');
+    });
+
+    it('should check multiple parameters simultaneously and summarize unavailable fields', async () => {
+      // Email is taken, phone is free
+      prisma.user.findUnique.mockResolvedValue({ id: 'user-e' });
+      prisma.user.findFirst.mockResolvedValue(null);
+
+      const result = await service.checkAvailability({
+        email: 'taken@construction.lk',
+        phone: '0779999999',
+      });
+
+      expect(result.available).toBe(false);
+      expect(result.email?.available).toBe(false);
+      expect(result.phone?.available).toBe(true);
+      expect(result.message).toContain('email');
     });
   });
 });

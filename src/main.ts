@@ -8,11 +8,20 @@ async function bootstrap() {
 
   app.setGlobalPrefix('api/v1');
 
-  // Support both unprefixed (/roles, /users/me/role) and prefixed (/api/v1/roles) endpoints
+  // Support both unprefixed (/roles, /users/me/role, /auth/*, /onboarding/*) and prefixed (/api/v1/*) endpoints
   app.use((req: any, _res: any, next: () => void) => {
-    if (req.url === '/roles' || req.url.startsWith('/roles?')) {
-      req.url = '/api/v1' + req.url;
-    } else if (req.url === '/users/me/role' || req.url.startsWith('/users/me/role?')) {
+    const isUnprefixedKnownRoute = (url: string, prefix: string): boolean =>
+      url === prefix || url.startsWith(`${prefix}/`) || url.startsWith(`${prefix}?`);
+
+    if (
+      !isUnprefixedKnownRoute(req.url, '/api/v1') &&
+      (req.url === '/roles' ||
+        req.url.startsWith('/roles?') ||
+        req.url === '/users/me/role' ||
+        req.url.startsWith('/users/me/role?') ||
+        isUnprefixedKnownRoute(req.url, '/auth') ||
+        isUnprefixedKnownRoute(req.url, '/onboarding'))
+    ) {
       req.url = '/api/v1' + req.url;
     }
     next();
