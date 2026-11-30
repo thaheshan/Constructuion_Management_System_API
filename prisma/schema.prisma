@@ -126,7 +126,7 @@ model User {
   role                Role               // Primary/fallback system role
   roleApprovalStatus  RoleApprovalStatus @default(APPROVED)
   phone               String             @unique
-  nic                 String             @unique
+  nic                 String?            @unique
   isMasterOwner       Boolean            @default(false)
   failedLoginAttempts Int                @default(0)
   lockedUntil         DateTime?

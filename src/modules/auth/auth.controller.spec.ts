@@ -24,6 +24,28 @@ describe('AuthController', () => {
       logout: jest.fn().mockResolvedValue({
         message: 'Logged out successfully',
       }),
+      register: jest.fn().mockResolvedValue({
+        statusCode: 201,
+        message: 'User registered successfully',
+        user: {
+          id: 'u-reg-1',
+          fullName: 'Kamal Perera',
+          email: 'kamal@example.com',
+          phone: '+94771234567',
+          role: 'STAFF',
+          roleApprovalStatus: 'PENDING',
+        },
+        accessToken: 'reg-access-token',
+        refreshToken: 'reg-refresh-token',
+        tokenType: 'Bearer',
+        expiresIn: 900,
+      }),
+      checkAvailability: jest.fn().mockResolvedValue({
+        available: true,
+        message: 'All checked identifiers are available',
+        email: { checked: true, available: true, message: 'Email address is available' },
+        phone: { checked: true, available: true, message: 'Mobile number is available' },
+      }),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -57,5 +79,28 @@ describe('AuthController', () => {
 
     expect(authService.logout).toHaveBeenCalledWith(dto);
     expect(result.message).toBe('Logged out successfully');
+  });
+
+  it('should call authService.register and return 201 created user payload', async () => {
+    const dto = {
+      fullName: 'Kamal Perera',
+      email: 'kamal@example.com',
+      phone: '0771234567',
+      password: 'Password123',
+    };
+    const result = await controller.register(dto as any, '127.0.0.1', 'Mozilla/5.0');
+
+    expect(authService.register).toHaveBeenCalledWith(dto, '127.0.0.1', 'Mozilla/5.0');
+    expect(result.statusCode).toBe(201);
+    expect(result.user.email).toBe('kamal@example.com');
+  });
+
+  it('should call authService.checkAvailability and return availability status', async () => {
+    const query = { email: 'check@example.com', phone: '0771234567' };
+    const result = await controller.checkAvailability(query);
+
+    expect(authService.checkAvailability).toHaveBeenCalledWith(query);
+    expect(result.available).toBe(true);
+    expect(result.email?.available).toBe(true);
   });
 });
