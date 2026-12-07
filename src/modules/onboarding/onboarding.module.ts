@@ -5,6 +5,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { OnboardingController } from './onboarding.controller';
 import { OnboardingService } from './onboarding.service';
 import { PrismaModule } from '../../common/prisma/prisma.module';
+import { RolesGuard } from '../../common/guards/roles.guard';
 
 @Module({
   imports: [
@@ -28,7 +29,7 @@ import { PrismaModule } from '../../common/prisma/prisma.module';
     }),
   ],
   controllers: [OnboardingController],
-  providers: [OnboardingService],
+  providers: [OnboardingService, RolesGuard],
   exports: [OnboardingService],
 })
 export class OnboardingModule {}

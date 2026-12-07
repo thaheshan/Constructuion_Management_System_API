@@ -7,6 +7,7 @@ import {
   NotFoundException,
   ForbiddenException,
   UnauthorizedException,
+  BadRequestException,
 } from '@nestjs/common';
 import { Role, OnboardingStatus } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
@@ -43,6 +44,13 @@ describe('OnboardingService', () => {
         findUnique: jest.fn(),
         create: jest.fn(),
         upsert: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      company: {
+        findUnique: jest.fn(),
+        findFirst: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
       },
       onboardingDraft: {
         findUnique: jest.fn(),
@@ -375,6 +383,295 @@ describe('OnboardingService', () => {
       expect(resumeResponse.owner?.id).toBe(ownerUser.id);
       expect(resumeResponse.owner?.isMasterOwner).toBe(true);
       expect((resumeResponse.draft.data as any)?.companyName).toBe(baseDto.companyName);
+    });
+  });
+
+  describe('Company Profile API (BE-10: saveCompanyProfile & updateCompanyProfile)', () => {
+    const ownerUser = {
+      id: 'owner-user-1',
+      email: 'owner@lankacivil.lk',
+      fullName: 'Sunil Perera',
+      phone: '+94771234567',
+      nic: '198512345678',
+      role: Role.OWNER,
+      isMasterOwner: true,
+    };
+
+    const validCompanyDto = {
+      companyName: 'Lanka Civil Works (Pvt) Ltd',
+      businessType: 'Private Limited',
+      businessEmail: 'info@lankacivil.lk',
+      businessPhone: '0112345678',
+      website: 'https://lankacivil.lk',
+      address: 'No. 45, High Level Road, Nugegoda',
+      city: 'Nugegoda',
+      district: 'Colombo',
+      postalCode: '10250',
+      registrationNumber: 'PV 00123456',
+      tinNumber: '197512345-0000',
+      vatNumber: '197512345-7000',
+      epfNumber: 'A/001234',
+      etfNumber: 'A/001234',
+      currency: 'LKR',
+      financialYear: 'APRIL_TO_MARCH',
+    };
+
+    it('should create company profile, sync draft step 2 while preserving step 1 data, and record audit log', async () => {
+      prisma.user.findUnique.mockResolvedValue(ownerUser);
+      prisma.company.findUnique.mockResolvedValue(null);
+      prisma.company.findFirst.mockResolvedValue(null);
+      prisma.company.create.mockImplementation(({ data }: any) => ({
+        id: 'company-uuid-100',
+        ...data,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+      prisma.onboardingDraft.findFirst.mockResolvedValue({
+        id: 'draft-uuid-100',
+        userId: ownerUser.id,
+        step: 1,
+        status: OnboardingStatus.IN_PROGRESS,
+        data: {
+          step: 1,
+          fullName: 'Sunil Perera',
+          email: 'owner@lankacivil.lk',
+        },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      prisma.onboardingDraft.update.mockImplementation(({ data }: any) => ({
+        id: 'draft-uuid-100',
+        ...data,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+
+      const result = await service.saveCompanyProfile(
+        validCompanyDto,
+        ownerUser.id,
+        '127.0.0.1',
+        'JestTest',
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.step).toBe(2);
+      expect(result.status).toBe(OnboardingStatus.IN_PROGRESS);
+      expect(result.company.companyName).toBe('Lanka Civil Works (Pvt) Ltd');
+      expect(result.company.businessPhone).toBe('+94112345678');
+      expect(result.company.registrationNumber).toBe('PV 00123456');
+      expect(result.company.tinNumber).toBe('197512345-0000');
+      expect(result.company.epfNumber).toBe('A/001234');
+      expect(result.company.etfNumber).toBe('A/001234');
+      expect(result.company.currency).toBe('LKR');
+      expect(result.company.financialYear).toBe('APRIL_TO_MARCH');
+      expect(result.company.financialYearStartMonth).toBe(4);
+      expect(result.company.financialYearEndMonth).toBe(3);
+
+      // Step 1 fields preserved + Step 2 company data stored inside draft
+      expect(result.draft.step).toBe(2);
+      expect((result.draft.data as any).fullName).toBe('Sunil Perera');
+      expect((result.draft.data as any).company.registrationNumber).toBe('PV 00123456');
+
+      expect(prisma.ownerDetail.updateMany).toHaveBeenCalledWith({
+        where: { userId: ownerUser.id },
+        data: { companyName: 'Lanka Civil Works (Pvt) Ltd' },
+      });
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            userId: ownerUser.id,
+            action: 'COMPANY_PROFILE_CREATED',
+            resource: 'onboarding',
+          }),
+        }),
+      );
+    });
+
+    it('should allow saving company profile with optional statutory fields empty and default currency & financialYear', async () => {
+      prisma.user.findUnique.mockResolvedValue(ownerUser);
+      prisma.company.findUnique.mockResolvedValue(null);
+      prisma.company.findFirst.mockResolvedValue(null);
+      prisma.company.create.mockImplementation(({ data }: any) => ({
+        id: 'company-uuid-101',
+        ...data,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+      prisma.onboardingDraft.findFirst.mockResolvedValue(null);
+      prisma.onboardingDraft.create.mockImplementation(({ data }: any) => ({
+        id: 'draft-uuid-101',
+        ...data,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+
+      const result = await service.saveCompanyProfile(
+        {
+          companyName: 'Small Scale Contractors',
+          address: '44 Main Street, Gampaha',
+          regNo: 'W/12345',
+        },
+        ownerUser.id,
+      );
+
+      expect(result.company.registrationNumber).toBe('W/12345');
+      expect(result.company.tinNumber).toBeNull();
+      expect(result.company.vatNumber).toBeNull();
+      expect(result.company.epfNumber).toBeNull();
+      expect(result.company.etfNumber).toBeNull();
+      expect(result.company.currency).toBe('LKR');
+      expect(result.company.financialYear).toBe('APRIL_TO_MARCH');
+      expect(result.company.financialYearStartMonth).toBe(4);
+      expect(result.company.financialYearEndMonth).toBe(3);
+    });
+
+    it('should update existing company profile after save (PUT update after save) and clear emptied optional fields', async () => {
+      const existingCompany = {
+        id: 'company-uuid-100',
+        ownerId: ownerUser.id,
+        companyName: 'Old Name Builders',
+        address: 'Old Address Colombo',
+        registrationNumber: 'PV 00123456',
+        tinNumber: '197512345',
+        vatNumber: '197512345-7000',
+        epfNumber: 'A/001234',
+        etfNumber: 'A/001234',
+        currency: 'LKR',
+        financialYear: 'APRIL_TO_MARCH',
+        financialYearStartMonth: 4,
+        financialYearEndMonth: 3,
+      };
+
+      prisma.user.findUnique.mockResolvedValue(ownerUser);
+      prisma.company.findUnique.mockResolvedValue(existingCompany);
+      prisma.company.findFirst.mockResolvedValue(null);
+      prisma.company.update.mockImplementation(({ data }: any) => ({
+        ...existingCompany,
+        ...data,
+        updatedAt: new Date(),
+      }));
+      prisma.onboardingDraft.findFirst.mockResolvedValue({
+        id: 'draft-uuid-100',
+        userId: ownerUser.id,
+        step: 2,
+        status: OnboardingStatus.IN_PROGRESS,
+        data: { step: 2, company: { companyName: 'Old Name Builders' } },
+      });
+      prisma.onboardingDraft.update.mockImplementation(({ data }: any) => ({
+        id: 'draft-uuid-100',
+        ...data,
+      }));
+
+      const result = await service.updateCompanyProfile(
+        {
+          companyName: 'Updated Civil Engineering (Pvt) Ltd',
+          address: '89 Nawala Road, Rajagiriya',
+          registrationNumber: 'PV 00123456',
+          currency: 'USD',
+          financialYear: 'JANUARY_TO_DECEMBER',
+        },
+        ownerUser.id,
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('updated successfully');
+      expect(result.company.companyName).toBe('Updated Civil Engineering (Pvt) Ltd');
+      expect(result.company.tinNumber).toBeNull();
+      expect(result.company.epfNumber).toBeNull();
+      expect(result.company.currency).toBe('USD');
+      expect(result.company.financialYear).toBe('JANUARY_TO_DECEMBER');
+      expect(result.company.financialYearStartMonth).toBe(1);
+      expect(result.company.financialYearEndMonth).toBe(12);
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            action: 'COMPANY_PROFILE_UPDATED',
+          }),
+        }),
+      );
+    });
+
+    it('should throw NotFoundException on PUT /onboarding/company when company has not been created yet', async () => {
+      prisma.user.findUnique.mockResolvedValue(ownerUser);
+      prisma.company.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.updateCompanyProfile(validCompanyDto, ownerUser.id),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('should reject non-Owner accounts with ForbiddenException', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'pm-user-1',
+        role: Role.PROJECT_MANAGER,
+      });
+
+      await expect(
+        service.saveCompanyProfile(validCompanyDto, 'pm-user-1'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should reject mismatched regNo and registrationNumber with field-level BadRequestException', async () => {
+      try {
+        await service.saveCompanyProfile(
+          {
+            ...validCompanyDto,
+            registrationNumber: 'PV 00123456',
+            regNo: 'PV 00999999',
+          },
+          ownerUser.id,
+        );
+        fail('Expected BadRequestException');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(BadRequestException);
+        const body = err.getResponse();
+        expect(body.fieldErrors.regNo).toBeDefined();
+      }
+    });
+
+    it('should reject conflicting statutory fields belonging to another company with field-level 409 Conflict', async () => {
+      prisma.user.findUnique.mockResolvedValue(ownerUser);
+      prisma.company.findUnique.mockResolvedValue(null);
+      prisma.company.findFirst.mockResolvedValue({
+        id: 'other-company',
+        ownerId: 'other-owner',
+        registrationNumber: 'PV 00123456',
+        tinNumber: '197512345-0000',
+        vatNumber: null,
+        epfNumber: null,
+        etfNumber: null,
+      });
+
+      try {
+        await service.saveCompanyProfile(validCompanyDto, ownerUser.id);
+        fail('Expected ConflictException');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(ConflictException);
+        const body = err.getResponse();
+        expect(body.statusCode).toBe(409);
+        expect(body.fieldErrors.registrationNumber).toBeDefined();
+        expect(body.fieldErrors.tinNumber).toBeDefined();
+      }
+    });
+
+    it('should map Prisma P2002 race condition to field-level 409 Conflict', async () => {
+      prisma.user.findUnique.mockResolvedValue(ownerUser);
+      prisma.company.findUnique.mockResolvedValue(null);
+      prisma.company.findFirst.mockResolvedValue(null);
+      const p2002Error: any = new Error('Unique constraint failed');
+      p2002Error.code = 'P2002';
+      p2002Error.meta = { target: ['epfNumber'] };
+      prisma.company.create.mockRejectedValue(p2002Error);
+
+      try {
+        await service.saveCompanyProfile(validCompanyDto, ownerUser.id);
+        fail('Expected ConflictException');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(ConflictException);
+        const body = err.getResponse();
+        expect(body.statusCode).toBe(409);
+        expect(body.fieldErrors.epfNumber).toBeDefined();
+      }
     });
   });
 });
