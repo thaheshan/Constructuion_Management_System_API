@@ -135,6 +135,7 @@ model User {
 
   refreshTokens       RefreshToken[]
   ownerDetail         OwnerDetail?
+  company             Company?
   onboardingDrafts    OnboardingDraft[]
   auditLogs           AuditLog[]
   userRoles           UserRole[]
@@ -188,6 +189,44 @@ model OwnerDetail {
   updatedAt        DateTime @updatedAt
 
   @@map("owner_details")
+}
+
+// COMPANY (Business & Statutory Onboarding Profile)
+model Company {
+  id                      String        @id @default(uuid())
+  ownerId                 String        @unique
+  owner                   User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  // Business Info
+  companyName             String
+  businessType            String?
+  businessEmail           String?
+  businessPhone           String?
+  website                 String?
+
+  // Registered Address
+  address                 String
+  city                    String?
+  district                String?
+  postalCode              String?
+
+  // Sri Lankan Statutory Registrations
+  registrationNumber      String        @unique
+  tinNumber               String?       @unique
+  vatNumber               String?       @unique
+  epfNumber               String?       @unique
+  etfNumber               String?       @unique
+
+  // Currency & Financial Year Configuration
+  currency                String        @default("LKR")
+  financialYear           String        @default("APRIL_TO_MARCH")
+  financialYearStartMonth Int           @default(4)
+  financialYearEndMonth   Int           @default(3)
+
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+
+  @@map("companies")
 }
 
 // ONBOARDING DRAFT
